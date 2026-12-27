@@ -1,0 +1,76 @@
+name: Gemini Web App Builder
+
+on:
+  issues:
+    types: [opened, edited]
+
+permissions:
+  contents: write
+  issues: write
+  pull-requests: write
+
+jobs:
+  build-app:
+    if: startsWith(github.event.issue.title, 'build:')
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Generate web app with Gemini
+        env:
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          ISSUE_TITLE: ${{ github.event.issue.title }}
+          ISSUE_BODY: ${{ github.event.issue.body }}
+        run: |
+          node -e '
+            const fs = require("fs");
+            const path = require("path");
+
+            async function run() {
+              const prompt = `Build a complete, clean, single-page Arabic RTL web app based on this request.
+Title: ${process.env.ISSUE_TITLE}
+Details: ${process.env.ISSUE_BODY || ""}
+
+Return ONLY valid JSON in this exact format:
+{
+  "files": [
+    { "path": "index.html", "content": "..." },
+    { "path": "styles.css", "content": "..." },
+    { "path": "app.js", "content": "..." }
+  ]
+}`;
+
+              const res = await fetch(
+                `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=${process.env.GEMINI_API_KEY}`,
+                {
+                  method: "POST",
+                  headers: { "Content-Type": "application/json" },
+                  body: JSON.stringify({
+                    contents: [{ parts: [{ text: prompt }] }],
+                    generationConfig: { responseMimeType: "application/json" }
+                  })
+                }
+              );
+
+              const data = await res.json();
+              const text = data.candidates?.[0]?.content?.parts?.[0]?.text;
+              if (!text) throw new Error("No response from Gemini: " + JSON.stringify(data));
+
+              const parsed = JSON.parse(text);
+              for (const file of parsed.files || []) {
+                const safePath = path.normalize(file.path).replace(/^(\.\.(\/|\\|$))+/, "");
+                fs.mkdirSync(path.dirname(safePath), { recursive: true });
+                fs.writeFileSync(safePath, file.content, "utf8");
+              }
+            }
+            run().catch(err => { console.error(err); process.exit(1); });
+          '
+
+      - name: Create Pull Request
+        uses: peter-evans/create-pull-request@v6
+        with:
+          commit-message: "feat: build web app from issue #${{ github.event.issue.number }}"
+          branch: "gemini/issue-${{ github.event.issue.number }}"
+          title: "Gemini: ${{ github.event.issue.title }}"
+          body: "Automated build for #${{ github.event.issue.number }}"
