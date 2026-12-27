@@ -23,52 +23,51 @@ jobs:
           ISSUE_TITLE: ${{ github.event.issue.title }}
           ISSUE_BODY: ${{ github.event.issue.body }}
         run: |
-          node -e '
-            const fs = require("fs");
-            const path = require("path");
+          python3 - << 'EOF'
+          import json, os, re, urllib.request
 
-            async function run() {
-              const prompt = `Build a complete, clean, single-page Arabic RTL web app based on this request.
-Title: ${process.env.ISSUE_TITLE}
-Details: ${process.env.ISSUE_BODY || ""}
+          api_key = os.environ["GEMINI_API_KEY"]
+          title = os.environ["ISSUE_TITLE"]
+          body = os.environ.get("ISSUE_BODY", "")
 
-Return ONLY valid JSON in this exact format:
-{
-  "files": [
-    { "path": "index.html", "content": "..." },
-    { "path": "styles.css", "content": "..." },
-    { "path": "app.js", "content": "..." }
-  ]
-}`;
+          prompt = (
+              "Build a clean single-page Arabic RTL web app based on this request.\n"
+              f"Title: {title}\nDetails: {body}\n"
+              "Return ONLY valid JSON with this exact structure:\n"
+              '{"files":[{"path":"index.html","content":"..."},{"path":"styles.css","content":"..."},{"path":"app.js","content":"..."}]}'
+          )
 
-              const res = await fetch(
-                `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=${process.env.GEMINI_API_KEY}`,
-                {
-                  method: "POST",
-                  headers: { "Content-Type": "application/json" },
-                  body: JSON.stringify({
-                    contents: [{ parts: [{ text: prompt }] }],
-                    generationConfig: { responseMimeType: "application/json" }
-                  })
-                }
-              );
+          url = f"https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key={api_key}"
+          payload = {
+              "contents": [{"parts": [{"text": prompt}]}],
+              "generationConfig": {"responseMimeType": "application/json"},
+          }
 
-              const data = await res.json();
-              const text = data.candidates?.[0]?.content?.parts?.[0]?.text;
-              if (!text) throw new Error("No response from Gemini: " + JSON.stringify(data));
+          req = urllib.request.Request(
+              url,
+              data=json.dumps(payload).encode("utf-8"),
+              headers={"Content-Type": "application/json"},
+              method="POST",
+          )
 
-              const parsed = JSON.parse(text);
-              for (const file of parsed.files || []) {
-                const safePath = path.normalize(file.path).replace(/^(\.\.(\/|\\|$))+/, "");
-                fs.mkdirSync(path.dirname(safePath), { recursive: true });
-                fs.writeFileSync(safePath, file.content, "utf8");
-              }
-            }
-            run().catch(err => { console.error(err); process.exit(1); });
-          '
+          with urllib.request.urlopen(req, timeout=120) as resp:
+              data = json.loads(resp.read().decode("utf-8"))
+
+          text = data["candidates"][0]["content"]["parts"][0]["text"]
+          parsed = json.loads(text)
+
+          for f in parsed.get("files", []):
+              rel = os.path.normpath(f["path"]).lstrip("/\\")
+              rel = re.sub(r"^(\.\.[/\\])+", "", rel)
+              parent = os.path.dirname(rel)
+              if parent:
+                  os.makedirs(parent, exist_ok=True)
+              with open(rel, "w", encoding="utf-8") as out:
+                  out.write(f["content"])
+          EOF
 
       - name: Create Pull Request
-        uses: peter-evans/create-pull-request@v6
+        uses: peter-evans/create-pull-request@v7
         with:
           commit-message: "feat: build web app from issue #${{ github.event.issue.number }}"
           branch: "gemini/issue-${{ github.event.issue.number }}"
