@@ -152,6 +152,3 @@ jobs:
             Automated app generated from issue #${{ github.event.issue.number }}.
 
             Generated files are isolated under `apps/issue-${{ github.event.issue.number }}/`.
-          labels: |
-            automated
-            gemini
