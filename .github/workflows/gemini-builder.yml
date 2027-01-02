@@ -3,6 +3,7 @@ name: Gemini Web App Builder V5
 on:
   issues:
     types: [opened, edited]
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -12,8 +13,69 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  test-gemini-api:
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - name: Test Gemini API without creating files or pull requests
+        env:
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+        run: |
+          python3 - <<'PY'
+          import json
+          import os
+          import time
+          import urllib.error
+          import urllib.request
+
+          api_key = os.environ.get("GEMINI_API_KEY", "").strip()
+          if not api_key:
+              raise SystemExit("GEMINI_API_KEY is missing from repository Actions secrets.")
+
+          payload = {
+              "contents": [{"role": "user", "parts": [{"text": "Reply with exactly: READY"}]}],
+              "generationConfig": {"temperature": 0, "maxOutputTokens": 16}
+          }
+          url = "https://generativelanguage.googleapis.com/v1beta/models/gemini-3.1-flash-lite:generateContent"
+          request = urllib.request.Request(
+              url,
+              data=json.dumps(payload).encode("utf-8"),
+              headers={"Content-Type": "application/json", "x-goog-api-key": api_key},
+              method="POST"
+          )
+
+          result = None
+          for attempt in range(4):
+              try:
+                  with urllib.request.urlopen(request, timeout=60) as response:
+                      result = json.loads(response.read().decode("utf-8"))
+                  break
+              except urllib.error.HTTPError as error:
+                  detail = error.read().decode("utf-8", errors="replace")
+                  if error.code in (429, 500, 502, 503, 504) and attempt < 3:
+                      time.sleep(2 ** (attempt + 1))
+                      continue
+                  raise SystemExit(f"Gemini API returned HTTP {error.code}: {detail[:1000]}")
+              except (urllib.error.URLError, TimeoutError) as error:
+                  if attempt < 3:
+                      time.sleep(2 ** (attempt + 1))
+                      continue
+                  raise SystemExit(f"Gemini request failed after retries: {error}")
+
+          try:
+              answer = result["candidates"][0]["content"]["parts"][0]["text"].strip()
+          except (KeyError, IndexError, TypeError):
+              raise SystemExit("Gemini responded, but the expected text response was missing.")
+
+          if answer != "READY":
+              raise SystemExit("Gemini API responded, but the test reply did not match READY.")
+          print("SUCCESS: Gemini API authentication, model access, and GenerateContent request all passed.")
+          PY
+
   build-app:
-    if: startsWith(github.event.issue.title, 'build:') && github.event.issue.user.login == github.repository_owner
+    if: github.event_name == 'issues' && startsWith(github.event.issue.title, 'build:') && github.event.issue.user.login == github.repository_owner
     runs-on: ubuntu-latest
     permissions:
       contents: write
